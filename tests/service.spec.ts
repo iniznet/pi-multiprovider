@@ -331,6 +331,8 @@ describe('MultiProviderService', () => {
     const account = (await service.snapshot()).providers[0]?.accounts.find(item => item.id === 'a')
     expect(account?.cooldownUntil).toBe(1_250)
     expect(SCHEDULER_DEFAULTS.rateLimitCooldownMs).toBe(60_000)
+    expect(SCHEDULER_DEFAULTS.switchCompactTokens).toBe(250_000)
+    expect(service.getSwitchCompactTokens()).toBe(250_000)
     expect(() => service.updateSchedulerDefaults({ rateLimitCooldownMs: -1 })).toThrow('non-negative')
   })
 
