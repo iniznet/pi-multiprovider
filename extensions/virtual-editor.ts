@@ -23,6 +23,12 @@ import { computeResetAt, describeBillingPolicy } from '../src/quota.ts'
 // Ids compose into scheduler ids and backend account ids via '::' separators.
 const VIRTUAL_ID_PATTERN = /^[a-z0-9][a-z0-9._-]*$/i
 
+// The label is the provider name shown in /model; keep the immutable id beside
+// it when the operator renames the provider.
+function virtualDisplayName(config: VirtualProviderConfig): string {
+  return config.label === config.id ? config.id : `${config.label} (${config.id})`
+}
+
 // Cycles off, then every pool strategy, then back to off. `undefined` returns
 // as the literal string 'off' marker absent from the config, so a flat pool
 // stays byte-identical on disk.
@@ -95,7 +101,7 @@ type EditorPage =
   | { kind: 'backend' }
   | { kind: 'provider-order' }
   | { kind: 'provider-rank' }
-  | { kind: 'input'; purpose: 'provider-id' | 'model-id' | 'weight' | 'priority' | 'max-concurrent'
+  | { kind: 'input'; purpose: 'provider-id' | 'provider-name' | 'model-id' | 'weight' | 'priority' | 'max-concurrent'
       | 'provider-limit' | 'provider-rank' | 'reset-hour' | 'suspend-hours' }
 
 // Single-host editor for the /vprovider flow, styled after the /model and
@@ -275,8 +281,8 @@ export class VirtualProviderEditorDialog extends Container {
   private buildRoot(): void {
     const items: SettingItem[] = [
       this.menuItem('create', 'Create new virtual provider'),
-      ...this.stored.map(config => this.menuItem(`edit-${config.id}`, `Edit ${config.id}`)),
-      ...this.stored.map(config => this.menuItem(`delete-${config.id}`, `Delete ${config.id}`)),
+      ...this.stored.map(config => this.menuItem(`edit-${config.id}`, `Edit ${virtualDisplayName(config)}`)),
+      ...this.stored.map(config => this.menuItem(`delete-${config.id}`, `Delete ${virtualDisplayName(config)}`)),
     ]
     this.attachList(
       'Virtual providers',
@@ -348,6 +354,7 @@ export class VirtualProviderEditorDialog extends Container {
       providerId => (this.providerBlockUntil(providerId) ?? 0) > Date.now(),
     )
     const items: SettingItem[] = [
+      this.menuItem('provider-name', `Provider name: ${this.draft!.label}`),
       this.menuItem('model-id', `Model id: ${model.id}`),
       // Two levels when the operator wants them: the provider strategy spreads
       // load across backing providers, then the model strategy picks inside the
@@ -429,11 +436,15 @@ export class VirtualProviderEditorDialog extends Container {
       this.menuItem('discard', 'Discard changes'),
     ]
     this.attachList(
-      `Virtual provider "${this.draft!.id}"`,
+      `Virtual provider "${virtualDisplayName(this.draft!)}"`,
       'Enter selects · Esc discards changes.',
       items,
       id => {
-        if (id === 'model-id') {
+        if (id === 'provider-name') {
+          this.inputBackPage = { kind: 'menu' }
+          this.inputInitial = this.draft!.label
+          this.goTo({ kind: 'input', purpose: 'provider-name' })
+        } else if (id === 'model-id') {
           this.inputBackPage = { kind: 'menu' }
           this.inputInitial = model.id
           this.goTo({ kind: 'input', purpose: 'model-id' })
@@ -804,6 +815,8 @@ export class VirtualProviderEditorDialog extends Container {
     const purpose = this.page.kind === 'input' ? this.page.purpose : 'model-id'
     const title = purpose === 'provider-id'
       ? 'Virtual provider id'
+      : purpose === 'provider-name'
+      ? 'Virtual provider name (shown in /model)'
       : purpose === 'model-id'
       ? 'Virtual model id (shown in /model)'
       : purpose === 'reset-hour'
@@ -842,8 +855,19 @@ export class VirtualProviderEditorDialog extends Container {
     this.pageContainer.addChild(new Spacer(1))
   }
 
-  private applyInput(purpose: 'provider-id' | 'model-id' | 'weight' | 'priority', raw: string): void {
+  private applyInput(purpose: 'provider-id' | 'provider-name' | 'model-id' | 'weight' | 'priority', raw: string): void {
     const value = raw.trim()
+    if (purpose === 'provider-name') {
+      if (value === '') {
+        this.pageError = 'Provider name cannot be empty.'
+        this.inputInitial = raw
+        this.enterPage()
+        return
+      }
+      this.draft!.label = value
+      this.goTo({ kind: 'menu' })
+      return
+    }
     if (purpose === 'provider-id') {
       if (!VIRTUAL_ID_PATTERN.test(value) || !this.isProviderIdAvailable(value)) {
         this.pageError = 'Provider id is invalid or already registered.'
