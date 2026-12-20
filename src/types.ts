@@ -19,6 +19,7 @@ export const SELECTION_POLICIES: readonly SelectionPolicy[] = [
   'priority',
 ]
 export type FailureKind = 'rate-limit' | 'quota' | 'auth' | 'transient' | 'fatal'
+export type FailureScope = 'account' | 'account-model'
 
 // How plain round-robin breaks ties when no session pin exists. 'first-account'
 // always starts at the first healthy account in pool order (the "main"
@@ -63,6 +64,7 @@ export interface FailureDisposition {
   kind: FailureKind
   retryable: boolean
   cooldownMs?: number
+  scope?: FailureScope
 }
 
 export interface ProviderRegistration<TCredentialRef = unknown> {
@@ -160,6 +162,7 @@ export const SESSION_ATTACHMENTS_PER_POOL_LIMIT = 64
 
 export interface AcquireOptions {
   providerId: string
+  modelId?: string
   affinityKey?: string
   excludeAccountIds?: Iterable<string>
 }
@@ -196,6 +199,9 @@ export interface PublicAccountSnapshot {
   cooldownUntil?: number
   lastSelectedAt?: number
   lastFailureKind?: FailureKind
+  // Active account-model cooldowns (model id -> cooldown end), present only
+  // when a classifier scoped a failure to one model of this account.
+  modelCooldowns?: Readonly<Record<string, number>>
   metadata: Readonly<Record<string, string | number | boolean | null>>
 }
 
