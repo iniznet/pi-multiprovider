@@ -14,18 +14,24 @@ import {
   type ExtensionContext,
 } from '@earendil-works/pi-coding-agent'
 import { Container, type Focusable, type TUI } from '@earendil-works/pi-tui'
+import { probeSessionRuntime } from './auth-status.ts'
+export { probeSessionRuntime, MULTIPOOL_AUTH_SOURCE, upstreamAuthSource, rememberConfiguredApiKey, liveUpstreamConfigured, type UpstreamAuthStatus } from './auth-status.ts'
 
 export interface LoginSelection {
   provider: Provider<Api>
   authType: AuthType
 }
 
+type SelectorStatus =
+  | { kind: 'configured'; type: AuthType; source?: string }
+  | { kind: 'unresolved' }
+
 interface SelectorOption {
   id: string
   name: string
   authType: AuthType
   method: NonNullable<Provider<Api>['auth']['apiKey']> | NonNullable<Provider<Api>['auth']['oauth']>
-  status?: { type: AuthType; source?: string }
+  status?: SelectorStatus
 }
 
 export interface LoginDialogSuccess {
@@ -42,25 +48,9 @@ function errorFrom(value: unknown): Error {
   return value instanceof Error ? value : new Error(String(value))
 }
 
-interface SessionRuntime {
-  getProviders(): readonly Provider<Api>[]
-  getProviderAuthStatus(id: string): { configured: boolean; label?: string; source?: string }
-  isUsingOAuth(id: string): boolean
-}
-
-export function probeSessionRuntime(ctx: ExtensionContext): SessionRuntime | undefined {
-  const candidate = (ctx.modelRegistry as unknown as { runtime?: unknown }).runtime
-  if (typeof candidate !== 'object' || candidate === null) return undefined
-  const runtime = candidate as Record<keyof SessionRuntime, unknown>
-  if (typeof runtime.getProviders !== 'function') return undefined
-  if (typeof runtime.getProviderAuthStatus !== 'function') return undefined
-  if (typeof runtime.isUsingOAuth !== 'function') return undefined
-  return candidate as unknown as SessionRuntime
-}
-
 function loginOptions(
   providers: readonly Provider<Api>[],
-  statusFor: (providerId: string) => { type: AuthType; source?: string } | undefined,
+  statusFor: (providerId: string) => SelectorStatus | undefined,
 ): SelectorOption[] {
   const options: SelectorOption[] = []
   for (const provider of providers) {
@@ -93,12 +83,16 @@ export async function selectLogin(
   const scoped = normalized === undefined || normalized === ''
     ? all
     : all.filter(provider => provider.id.toLowerCase() === normalized || provider.name.toLowerCase() === normalized)
-  const statusFor = (providerId: string): { type: AuthType; source?: string } | undefined => {
+  const statusFor = (providerId: string): SelectorStatus | undefined => {
     if (runtime === undefined) return undefined
     const status = runtime.getProviderAuthStatus(providerId)
-    if (status === undefined || !status.configured) return undefined
+    if (status === undefined) return undefined
+    if (!status.configured) {
+      return status.source === 'stored' ? { kind: 'unresolved' } : undefined
+    }
     const source = status.label ?? status.source
     return {
+      kind: 'configured',
       type: runtime.isUsingOAuth(providerId) ? 'oauth' : 'api_key',
       ...(source === undefined ? {} : { source }),
     }

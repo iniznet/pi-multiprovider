@@ -14,6 +14,7 @@ import {
 } from '@earendil-works/pi-ai'
 import {
   failureFrom,
+  handOffAffinity,
   mergeHeaders,
   replayTerminal,
   type BufferedTerminal,
@@ -61,6 +62,34 @@ export const BACKEND_INCOMPATIBLE_PREFIX = 'multiprovider: virtual backend incom
 // The backing provider is quota-blocked until its billing reset; selecting it
 // would only burn a scheduler attempt.
 export const BACKEND_QUOTA_BLOCKED_PREFIX = 'multiprovider: virtual backend quota-blocked'
+
+// Transport failures that never reached the backend: an unreachable or
+// unconfigured backing provider is backend-local, so the virtual pool cools it
+// down and fails over instead of surfacing a fatal error. Mirrors the network
+// section of pi-ai's retry classifier — SDKs report these without an HTTP
+// status (OpenAI and Anthropic SDKs say "Connection error.", undici says
+// "fetch failed" or "terminated").
+const BACKEND_TRANSPORT_FAILURE = new RegExp([
+  'fetch failed',
+  'network',
+  'connection.?(?:error|refused|reset|lost|closed)',
+  'other side closed',
+  'upstream.?connect',
+  'reset before headers',
+  'socket hang up',
+  'socket connection was closed',
+  'econn(?:aborted|refused|reset)',
+  'enotfound',
+  'eai_again',
+  'ehostunreach',
+  'enetunreach',
+  'etimedout',
+  'und_err',
+  'getaddrinfo',
+  'timed? ?out',
+  'terminated',
+  'not configured',
+].join('|'), 'i')
 
 // Placeholder credential the virtual provider reports to the host so its
 // models pass auth-availability checks; real auth resolves per attempt at the
@@ -172,10 +201,9 @@ export function createVirtualIntegrations(
           metadata: { virtual: true, providerId: backend.providerId, modelId: backend.modelId },
         })),
     classifyFailure: (failure: ProviderAttemptFailure) => {
-      const message = failure.message.toLowerCase()
       if (
         failure.message.startsWith(BACKEND_UNAVAILABLE_PREFIX)
-        || /fetch failed|network|econn(?:aborted|refused|reset)|enotfound|etimedout|socket hang up|not configured/.test(message)
+        || BACKEND_TRANSPORT_FAILURE.test(failure.message)
       ) {
         return { kind: 'transient' as const, retryable: true }
       }
@@ -286,6 +314,7 @@ function virtualStream<TApi extends Api>(
         try {
           lease = await service.acquire<VirtualBackend>({
             providerId: schedulerId,
+            modelId: model.id,
             ...(affinityKey === undefined ? {} : { affinityKey }),
             excludeAccountIds: attempted,
           })
@@ -536,7 +565,10 @@ function virtualStream<TApi extends Api>(
           if (!settled) lease.release({ status: 'cancelled' })
         }
 
-        if (leaseOutcome === 'surface') break
+        if (leaseOutcome === 'surface') {
+          await handOffAffinity(service, schedulerId, affinityKey, attempted)
+          break
+        }
       }
 
       if (lastTerminal !== undefined) {
@@ -602,14 +634,14 @@ export function healVirtualTemplates(
 export function createVirtualProvider(dependencies: VirtualProviderDependencies): Provider<Api> {
   const { config } = dependencies
 
-  const virtualModel = (model: VirtualModelConfig): Model<Api> => {
+  const virtualModel = (
+    model: VirtualModelConfig,
+    resolveModel: (providerId: string, modelId: string) => Model<Api> | undefined,
+  ): Model<Api> => {
     const sources: (Model<Api> | VirtualModelTemplate)[] = []
     for (const backend of model.backends) {
       if (backend.enabled === false) continue
-      const candidate = dependencies
-        .getBackingProvider(backend.providerId)
-        ?.getModels()
-        .find(item => item.id === backend.modelId)
+      const candidate = resolveModel(backend.providerId, backend.modelId)
       const source = candidate ?? backend.template
       if (source !== undefined) sources.push(source)
     }
@@ -662,7 +694,24 @@ export function createVirtualProvider(dependencies: VirtualProviderDependencies)
         },
       },
     },
-    getModels: () => config.models.map(virtualModel),
+    getModels() {
+      // Scope the index to this synchronous catalog read, not to the provider
+      // lifetime: refreshes and late registrations must be visible next time.
+      const catalogs = new Map<string, Map<string, Model<Api>>>()
+      const resolveModel = (providerId: string, modelId: string): Model<Api> | undefined => {
+        let catalog = catalogs.get(providerId)
+        if (catalog === undefined) {
+          catalog = new Map()
+          for (const model of dependencies.getBackingProvider(providerId)?.getModels() ?? []) {
+            // Match Array.find's first-wins behavior for duplicate model IDs.
+            if (!catalog.has(model.id)) catalog.set(model.id, model)
+          }
+          catalogs.set(providerId, catalog)
+        }
+        return catalog.get(modelId)
+      }
+      return config.models.map(model => virtualModel(model, resolveModel))
+    },
     stream<T extends Api>(
       model: Model<T>,
       context: TranscriptContext,
