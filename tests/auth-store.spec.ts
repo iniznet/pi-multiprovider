@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process'
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { hostname, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
@@ -8,7 +8,7 @@ import {
   type Model,
   type OAuthCredential,
 } from '@earendil-works/pi-ai'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   mergeAttachments,
   MultiAuthStore,
@@ -131,6 +131,34 @@ describe('MultiAuthStore', () => {
       expect((await stat(store.path)).mode & 0o777).toBe(0o600)
     }
     expect(await readFile(store.path, 'utf8')).toContain('test-secret-one')
+  })
+
+  it('quarantines an unparseable store and starts from empty state', async () => {
+    const { directory, store } = await storeFixture()
+    const path = join(directory, 'multiprovider-auth.json')
+    const damaged = Buffer.alloc(1024)
+    await writeFile(path, damaged)
+    const warning = vi.spyOn(process, 'emitWarning').mockImplementation(() => {})
+    let warnings: unknown[] = []
+    try {
+      expect(await store.getPool('example')).toBeUndefined()
+      warnings = warning.mock.calls.map(call => call[0])
+    } finally {
+      warning.mockRestore()
+    }
+    const corruptName = (await readdir(directory)).find(name =>
+      name.startsWith('multiprovider-auth.json.corrupt-'))
+    expect(corruptName).toBeDefined()
+    expect((await readFile(join(directory, corruptName!))).equals(damaged)).toBe(true)
+    expect(warnings).toHaveLength(1)
+    expect(String(warnings[0])).toContain(corruptName!)
+    // The next mutation writes a fresh parseable store at the live path.
+    await store.addAccount('example', {
+      label: 'After recovery',
+      credential: { type: 'api_key', key: 'post-recovery-secret' },
+    })
+    const reread = new MultiAuthStore(path)
+    expect((await reread.getPool('example'))?.accounts).toHaveLength(1)
   })
 
   it('resolves API-key accounts and refreshes one expired OAuth credential once under contention', async () => {
