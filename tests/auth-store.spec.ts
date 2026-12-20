@@ -360,6 +360,15 @@ describe('MultiAuthStore upstream preferences and scheduler settings', () => {
     })
   })
 
+  it('round-trips the switch compaction threshold and rejects negatives', async () => {
+    const { directory, store } = await storeFixture()
+    expect((await store.getSchedulerSettings()).switchCompactTokens).toBeUndefined()
+    await store.updateSchedulerSettings({ switchCompactTokens: 150_000 })
+    const reread = new MultiAuthStore(join(directory, 'multiprovider-auth.json'))
+    expect((await reread.getSchedulerSettings()).switchCompactTokens).toBe(150_000)
+    await expect(store.updateSchedulerSettings({ switchCompactTokens: -1 })).rejects.toThrow('non-negative')
+  })
+
   it('drops the scheduler block when the last override clears and rejects invalid values', async () => {
     const { directory, store } = await storeFixture()
     await store.updateSchedulerSettings({ rateLimitCooldownMs: 1_234 })

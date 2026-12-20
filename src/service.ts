@@ -122,6 +122,7 @@ const DEFAULTS = {
   transientBaseCooldownMs: 1_000,
   maxCooldownMs: 60 * 60_000,
   errorsBeforeSwitch: 3,
+  switchCompactTokens: 250_000,
 }
 
 export const SCHEDULER_DEFAULTS: Required<SchedulerSettings> = {
@@ -131,6 +132,7 @@ export const SCHEDULER_DEFAULTS: Required<SchedulerSettings> = {
   transientBaseCooldownMs: DEFAULTS.transientBaseCooldownMs,
   maxCooldownMs: DEFAULTS.maxCooldownMs,
   errorsBeforeSwitch: DEFAULTS.errorsBeforeSwitch,
+  switchCompactTokens: DEFAULTS.switchCompactTokens,
 }
 
 function stateKey(providerId: string, accountId: string): string {
@@ -220,6 +222,7 @@ export class MultiProviderService {
       transientBaseCooldownMs: options.transientBaseCooldownMs ?? DEFAULTS.transientBaseCooldownMs,
       maxCooldownMs: options.maxCooldownMs ?? DEFAULTS.maxCooldownMs,
       errorsBeforeSwitch: options.errorsBeforeSwitch ?? DEFAULTS.errorsBeforeSwitch,
+      switchCompactTokens: options.switchCompactTokens ?? DEFAULTS.switchCompactTokens,
     }
     this.now = options.now ?? Date.now
     this.randomId = options.randomId ?? randomUUID
@@ -445,6 +448,11 @@ export class MultiProviderService {
   // always abandons an account after a finite number of errors.
   getErrorsBeforeSwitch(): number {
     return Math.max(1, Math.floor(this.defaults.errorsBeforeSwitch))
+  }
+
+  // Token threshold for switch-time compaction; 0 disables it.
+  getSwitchCompactTokens(): number {
+    return Math.max(0, Math.floor(this.defaults.switchCompactTokens))
   }
 
   updateSchedulerDefaults(settings: SchedulerSettings): void {

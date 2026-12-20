@@ -795,7 +795,51 @@ export default async function multiprovider(pi: ExtensionAPI): Promise<void> {
   // its context snapshot after compaction and lands on the next account.
   const FAILOVER_COMPACT_DEBOUNCE_MS = 30_000
   const FAILOVER_COMPACT_IDLE_TIMEOUT_MS = 15_000
+  const SWITCH_COMPACT_WAIT_MS = 15_000
   let lastFailoverCompactAt = 0
+
+  // Token count when a switch-time compaction should run, or undefined when the
+  // threshold disables it (0), usage is unknown, or the context is within budget.
+  const switchCompactionTokens = (ctx: ExtensionContext): number | undefined => {
+    const threshold = service.getSwitchCompactTokens()
+    if (threshold <= 0) return undefined
+    const tokens = ctx.getContextUsage?.()?.tokens
+    return typeof tokens === 'number' && tokens > threshold ? tokens : undefined
+  }
+
+  // Explicit /switch-account: the newly pinned account is already active, so
+  // compaction runs on it. Waiting for idle keeps ctx.compact from aborting a run.
+  const compactAfterAccountSwitch = async (
+    ctx: ExtensionContext,
+    changed: boolean,
+    targetLabel: string,
+  ): Promise<void> => {
+    if (!changed) return
+    const tokens = switchCompactionTokens(ctx)
+    if (tokens === undefined) return
+    const threshold = service.getSwitchCompactTokens()
+    const deadline = Date.now() + SWITCH_COMPACT_WAIT_MS
+    while (!ctx.isIdle() && Date.now() < deadline) {
+      await new Promise(resolve => { setTimeout(resolve, 50) })
+    }
+    if (!ctx.isIdle()) {
+      ctx.ui.notify(
+        `multiprovider: context is ${tokens} tokens (above the ${threshold}-token switch threshold), but the session is busy; run /compact to shrink it.`,
+        'warning',
+      )
+      return
+    }
+    ctx.compact({
+      onComplete: () => ctx.ui.notify(
+        `multiprovider: compacted session context while switching to ${targetLabel} (${tokens} tokens > ${threshold}).`,
+        'info',
+      ),
+      onError: error => ctx.ui.notify(
+        `multiprovider: compaction after account switch failed: ${error.message}`,
+        'warning',
+      ),
+    })
+  }
 
   const isFabricCompactionAvailable = (): boolean => {
     try {
@@ -838,6 +882,10 @@ export default async function multiprovider(pi: ExtensionAPI): Promise<void> {
     const integration = effectiveIntegration(info.providerId)
     const handled = integration?.onFailover?.(info) === true
     if (!isFabricCompactionAvailable()) return handled
+    // Only compact when the context is above the configured switch threshold;
+    // below it (or unknown) the stream rotates inline to the next account.
+    const ctx = currentContext
+    if (ctx === undefined || switchCompactionTokens(ctx) === undefined) return handled
     // Compaction surfaces the failure and relies on Pi to restart the turn.
     // Quota/auth failures are not host-retryable, so keep rotating inline.
     if (info.failure.assistantMessage === undefined
@@ -1741,6 +1789,7 @@ export default async function multiprovider(pi: ExtensionAPI): Promise<void> {
             + ` (${attached ?? 'first session here'}).`,
           'info',
         )
+        void compactAfterAccountSwitch(ctx, pickedAccountId !== currentId, pickedLabel)
         return
       }
 
@@ -1775,6 +1824,7 @@ export default async function multiprovider(pi: ExtensionAPI): Promise<void> {
         `Switched to ${account.label} for this session. Pool settings are unchanged; new requests from this session use it.${cooldown}`,
         'info',
       )
+      void compactAfterAccountSwitch(ctx, account.id !== currentId, account.label)
     },
     getArgumentCompletions: (argumentPrefix: string) => switchAccountCompletions(argumentPrefix),
   })

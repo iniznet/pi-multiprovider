@@ -243,6 +243,9 @@ export interface SchedulerSettings {
   // scheduler fails over to the next account. 1 reproduces the original
   // switch-on-first-error behavior.
   errorsBeforeSwitch?: number
+  // Compact the session before switching accounts when its context token
+  // count exceeds this. Absent means the 250000-token default; 0 disables.
+  switchCompactTokens?: number
 }
 
 // Patch form of SchedulerSettings where an explicitly undefined key clears
@@ -366,6 +369,7 @@ export const SCHEDULER_SETTING_KEYS = [
   'transientBaseCooldownMs',
   'maxCooldownMs',
   'errorsBeforeSwitch',
+  'switchCompactTokens',
 ] as const satisfies readonly (keyof SchedulerSettings)[]
 
 export interface SchedulerOptions {
@@ -377,6 +381,7 @@ export interface SchedulerOptions {
   transientBaseCooldownMs?: number
   maxCooldownMs?: number
   errorsBeforeSwitch?: number
+  switchCompactTokens?: number
   now?: () => number
   randomId?: () => string
   randomInt?: (maxExclusive: number) => number

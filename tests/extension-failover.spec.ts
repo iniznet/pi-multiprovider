@@ -44,7 +44,7 @@ function message(errorMessage?: string): AssistantMessage {
 
 async function launch({
   error = 'Codex error: The usage limit has been reached', exhausted = ['udt', 'sc'],
-  fabric = true, visible = false, aborted = false,
+  fabric = true, visible = false, aborted = false, tokens = 300_000,
 } = {}) {
   const attempts: string[] = []
   const compact = vi.fn()
@@ -74,6 +74,7 @@ async function launch({
   }) as Provider<'probe-api'>
   const ctx = {
     cwd: agentDir, model, mode: 'tui', hasUI: true, isIdle: () => true, compact,
+    getContextUsage: () => (tokens === null ? undefined : { tokens, contextWindow: 1_000_000, percent: tokens / 10_000 }),
     ui: { notify() {} },
     sessionManager: { getSessionId: () => 'probe-session', getEntries: () => [] },
     modelRegistry: {
@@ -128,6 +129,13 @@ describe('Fabric account failover handoff', () => {
     expect(run.attempts).toEqual(['udt'])
     expect(run.events.at(-1)?.type).toBe('error')
     await vi.waitFor(() => expect(run.compact).toHaveBeenCalledOnce())
+  })
+
+  it('rotates inline when the context is at or below the switch compaction threshold', async () => {
+    const run = await launch({ error: 'HTTP 429: too many requests', tokens: 250_000 })
+    expect(run.attempts).toEqual(['udt', 'sc', 'zee'])
+    expect(run.events.at(-1)?.type).toBe('done')
+    expect(run.compact).not.toHaveBeenCalled()
   })
 
   it('stops after trying every exhausted account once', async () => {
