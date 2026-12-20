@@ -19,6 +19,7 @@ import {
   BOOLEANS,
   DynamicBorder,
   formatMs,
+  IntegerInputSubmenu,
   integerInputSubmenu,
   markDrillIn,
   sectionSubmenu,
@@ -188,6 +189,32 @@ function countRow(
       }
       return new SelectSubmenu(theme, label, description, items, selectedValue, (value) => done(value), () => done())
     },
+  })
+}
+
+// Token thresholds read in whole tokens but display compactly: 250000 -> 250k.
+function formatTokenCount(value: number): string {
+  if (value === 0) return 'off'
+  return value >= 1_000 && value % 1_000 === 0 ? `${value / 1_000}k tokens` : `${value} tokens`
+}
+
+function tokenRow(
+  theme: Theme,
+  state: PoolManagerState,
+  key: SchedulerSettingKey,
+  label: string,
+  description: string,
+): SettingItem {
+  const configured = state.scheduler[key]
+  const fallback = SCHEDULER_DEFAULTS[key]
+  const currentValue = configured === undefined
+    ? `${formatTokenCount(fallback)} · default`
+    : formatTokenCount(configured)
+  return setting(`scheduler.${key}`, label, currentValue, {
+    description,
+    submenu: (_currentValue, done) => new IntegerInputSubmenu(
+      theme, label, description, String(configured ?? fallback), value => done(value), () => done(), 0,
+    ),
   })
 }
 
@@ -433,6 +460,7 @@ function buildView(
           cooldownRow(theme, state, 'transientBaseCooldownMs', 'Transient base cooldown', 'Base for exponential backoff on transient (5xx/408/425) failures; doubles per consecutive failure. Default 1s.', TRANSIENT_OPTIONS),
           cooldownRow(theme, state, 'maxCooldownMs', 'Max cooldown', 'Upper bound applied to every cooldown. Default 60m.', MAX_COOLDOWN_OPTIONS),
           countRow(theme, state, 'errorsBeforeSwitch', 'Errors before switch', 'Consecutive pre-output errors absorbed on the same account before failing over to the next account or provider. Default 3.', [1, 2, 3, 5]),
+          tokenRow(theme, state, 'switchCompactTokens', 'Compact threshold on switch', 'Compact the session before switching accounts when the context exceeds this token count. Default 250000; 0 disables.'),
         ],
         persist,
       ),
