@@ -1,4 +1,4 @@
-import { access, chmod, mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises'
+import { access, chmod, mkdir, open, readFile, rename, unlink } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { randomUUID } from 'node:crypto'
@@ -35,6 +35,23 @@ import type {
 } from './types.ts'
 
 export const MULTIPROVIDER_AUTH_FILE = 'multiprovider-auth.json'
+
+async function syncDirectory(directory: string): Promise<void> {
+  // Node cannot open a directory on Windows; the file fsync above is what
+  // keeps the store durable there. On POSIX the rename needs this flush.
+  if (process.platform === 'win32') return
+  try {
+    const handle = await open(directory, 'r')
+    try {
+      await handle.sync()
+    } finally {
+      await handle.close()
+    }
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code
+    if (code !== 'EINVAL' && code !== 'ENOTSUP' && code !== 'EISDIR' && code !== 'EPERM') throw error
+  }
+}
 
 export interface MultiAuthAccount {
   id: string
@@ -956,11 +973,48 @@ export class MultiAuthStore {
   }
 
   private async readStateUnlocked(): Promise<PersistedState> {
-    try {
-      return parseState(await readFile(this.path, 'utf8'))
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return emptyState()
+    let unreadable: unknown
+    for (let attempt = 0; attempt < 2; attempt++) {
+      let text: string
+      try {
+        text = await readFile(this.path, 'utf8')
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') return emptyState()
+        throw error
+      }
+      try {
+        return parseState(text)
+      } catch (error) {
+        // Only unparseable bytes (a power-loss zero-fill or torn write) are
+        // quarantined; schema-invalid JSON still fails loudly.
+        if (!(error instanceof SyntaxError)) throw error
+        unreadable = error
+        if (await this.quarantineUnparseableStore(text)) return emptyState()
+      }
+    }
+    throw unreadable
+  }
+
+  private async quarantineUnparseableStore(unreadableText: string): Promise<boolean> {
+    const current = await readFile(this.path, 'utf8').catch((error: NodeJS.ErrnoException) => {
+      if (error.code === 'ENOENT') return undefined
       throw error
+    })
+    if (current === undefined) return true
+    if (current !== unreadableText) return false
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-')
+    let destination = `${this.path}.corrupt-${stamp}.json`
+    for (let attempt = 1; ; attempt++) {
+      try {
+        await rename(this.path, destination)
+        process.emitWarning(`multiprovider: unreadable auth store moved to ${destination}; starting with empty pools`)
+        return true
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code
+        if (code === 'ENOENT') return true
+        if ((code !== 'EEXIST' && code !== 'EPERM') || attempt >= 5) throw error
+        destination = `${this.path}.corrupt-${stamp}-${attempt + 1}.json`
+      }
     }
   }
 
@@ -969,9 +1023,18 @@ export class MultiAuthStore {
     await mkdir(directory, { recursive: true, mode: 0o700 })
     const temporary = join(directory, `.${MULTIPROVIDER_AUTH_FILE}.${process.pid}.${randomUUID()}.tmp`)
     try {
-      await writeFile(temporary, `${JSON.stringify(state, null, 2)}\n`, { mode: 0o600 })
+      const handle = await open(temporary, 'wx', 0o600)
+      try {
+        await handle.writeFile(`${JSON.stringify(state, null, 2)}\n`, 'utf8')
+        // Flush the bytes before the rename makes them the live store: without
+        // this a power cut keeps the rename and size but leaves NUL extents.
+        await handle.sync()
+      } finally {
+        await handle.close()
+      }
       await rename(temporary, this.path)
       await chmod(this.path, 0o600)
+      await syncDirectory(directory)
     } finally {
       await unlink(temporary).catch(() => undefined)
     }

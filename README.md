@@ -301,8 +301,9 @@ Pi still owns its one normal provider credential. Multiprovider owns additional 
 `PI_CODING_AGENT_DIR` relocates both files in the usual way. The multiprovider file is:
 
 - created with mode `0600`
-- written through same-directory atomic renames
+- written through same-directory atomic renames, with the bytes flushed (`fsync`) before the rename
 - protected by a cross-process lock with stale-lock recovery
+- quarantined to `multiprovider-auth.json.corrupt-<UTC timestamp>.json` if a crash leaves it unparseable, with a warning and an empty store instead of a load failure; schema-invalid JSON still fails loudly
 - versioned for future migrations
 - never included in `/accounts` snapshots or logs
 
