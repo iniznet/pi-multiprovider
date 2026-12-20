@@ -260,7 +260,8 @@ Create one with `/vprovider`:
 
 1. Choose **Create new virtual provider**, then set the provider id and virtual model id.
 2. Add one or more **backing provider models**—pick any registered provider and one of its models from a fixed-height, type-to-filter list. Toggle, reweight, set a concurrency cap, or remove backends at any time.
-3. **Save and apply**. The virtual model appears in `/model` under the virtual provider's id.
+3. **Save and apply**. The virtual model appears in `/model` under the virtual provider's name (the id by default).
+4. Rename at any time: edit the provider and use **Provider name**; `/model` and the model labels show the new name while the provider id stays the same.
 
 Behavior details:
 
