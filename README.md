@@ -261,7 +261,7 @@ Create one with `/vprovider`:
 1. Choose **Create new virtual provider**, then set the provider id and virtual model id.
 2. Add one or more **backing provider models**—pick any registered provider and one of its models from a fixed-height, type-to-filter list. Toggle, reweight, set a concurrency cap, or remove backends at any time.
 3. **Save and apply**. The virtual model appears in `/model` under the virtual provider's name (the id by default).
-4. Rename at any time: edit the provider and use **Provider name**; `/model` and the model labels show the new name while the provider id stays the same.
+4. Rename at any time: edit the provider and use **Provider name** for the label or **Provider id** for the id shown in `/model`. Changing the id moves the stored config and its session attachments atomically; reselect the model under the new provider in `/model` afterward. Existing session selections/pins that still name the old `provider::model` scheduler id fall back to automatic backend selection; old provider ids cannot collide with registered providers or another stored virtual provider.
 
 Behavior details:
 
