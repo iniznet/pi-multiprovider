@@ -736,6 +736,52 @@ export class MultiAuthStore {
     })
   }
 
+  // Renames a stored virtual provider in one locked mutation: the config key
+  // and every session-attachment row under `previousId::*` move to the new id.
+  // Existing rows for the new pool win over migrated ones so a rename cannot
+  // replace fresher attachments.
+  async renameVirtualProvider(
+    previousId: string,
+    input: VirtualProviderConfig,
+  ): Promise<VirtualProviderConfig> {
+    assertSafeKey(previousId, 'virtual provider id')
+    const provider = normalizeVirtualProvider(input)
+    return this.mutate(state => {
+      const virtuals = state.virtuals ?? {}
+      if (virtuals[previousId] === undefined) {
+        throw new Error(`multiprovider: unknown virtual provider "${previousId}"`)
+      }
+      if (provider.id !== previousId && virtuals[provider.id] !== undefined) {
+        throw new Error(`multiprovider: virtual provider "${provider.id}" already exists`)
+      }
+      if (provider.id === previousId) {
+        virtuals[provider.id] = structuredClone(provider)
+        state.virtuals = virtuals
+        return structuredClone(provider)
+      }
+      delete virtuals[previousId]
+      virtuals[provider.id] = structuredClone(provider)
+      state.virtuals = virtuals
+      if (state.sessions !== undefined) {
+        const oldPrefix = previousId + VIRTUAL_ID_SEPARATOR
+        const newPrefix = provider.id + VIRTUAL_ID_SEPARATOR
+        const kept: Record<string, Record<string, SessionAttachment>> = {}
+        for (const [poolId, byKey] of Object.entries(state.sessions)) {
+          if (!poolId.startsWith(oldPrefix)) kept[poolId] = byKey
+        }
+        for (const [poolId, byKey] of Object.entries(state.sessions)) {
+          if (!poolId.startsWith(oldPrefix)) continue
+          const nextPoolId = newPrefix + poolId.slice(oldPrefix.length)
+          const existing = kept[nextPoolId]
+          kept[nextPoolId] = existing === undefined ? byKey : { ...byKey, ...existing }
+        }
+        if (Object.keys(kept).length === 0) delete state.sessions
+        else state.sessions = kept
+      }
+      return structuredClone(provider)
+    })
+  }
+
   async removeVirtualProvider(id: string): Promise<boolean> {
     assertSafeKey(id, 'virtual provider id')
     return this.mutate(state => {

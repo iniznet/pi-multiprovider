@@ -88,7 +88,7 @@ class DynamicColumnSettingsList extends SettingsList {
 
 export type VirtualEditorOutcome =
   | { kind: 'dismissed' }
-  | { kind: 'saved'; draft: VirtualProviderConfig; billing?: Record<string, BillingPolicy | undefined>
+  | { kind: 'saved'; draft: VirtualProviderConfig; previousId?: string; billing?: Record<string, BillingPolicy | undefined>
       limits?: Record<string, number | undefined> }
   | { kind: 'discarded' }
   | { kind: 'removed'; id: string }
@@ -135,6 +135,7 @@ export class VirtualProviderEditorDialog extends Container {
   private readonly pageContainer = new Container()
   private readonly listTheme: SettingsListTheme
   private draft: VirtualProviderConfig | undefined
+  private readonly originalId: string | undefined
   private page: EditorPage
   private inputBackPage: EditorPage = { kind: 'root' }
   private createProviderId: string | undefined
@@ -191,6 +192,7 @@ export class VirtualProviderEditorDialog extends Container {
     this.suspendProvider = options.suspendProvider
     this.done = options.done
     this.draft = options.startDraft
+    this.originalId = options.startDraft?.id
     this.page = options.startDraft === undefined ? { kind: 'root' } : { kind: 'menu' }
     this.listTheme = {
       label: (text, selected) => (selected ? this.theme.fg('accent', text) : text),
@@ -354,6 +356,7 @@ export class VirtualProviderEditorDialog extends Container {
       providerId => (this.providerBlockUntil(providerId) ?? 0) > Date.now(),
     )
     const items: SettingItem[] = [
+      this.menuItem('provider-id', `Provider id: ${this.draft!.id}`),
       this.menuItem('provider-name', `Provider name: ${this.draft!.label}`),
       this.menuItem('model-id', `Model id: ${model.id}`),
       // Two levels when the operator wants them: the provider strategy spreads
@@ -440,7 +443,11 @@ export class VirtualProviderEditorDialog extends Container {
       'Enter selects · Esc discards changes.',
       items,
       id => {
-        if (id === 'provider-name') {
+        if (id === 'provider-id') {
+          this.inputBackPage = { kind: 'menu' }
+          this.inputInitial = this.draft!.id
+          this.goTo({ kind: 'input', purpose: 'provider-id' })
+        } else if (id === 'provider-name') {
           this.inputBackPage = { kind: 'menu' }
           this.inputInitial = this.draft!.label
           this.goTo({ kind: 'input', purpose: 'provider-name' })
@@ -538,6 +545,7 @@ export class VirtualProviderEditorDialog extends Container {
           this.done({
             kind: 'saved',
             draft: this.draft!,
+            ...(this.originalId === undefined ? {} : { previousId: this.originalId }),
             ...(stagedBilling === undefined ? {} : { billing: stagedBilling }),
             ...(stagedLimits === undefined ? {} : { limits: stagedLimits }),
           })
@@ -869,10 +877,17 @@ export class VirtualProviderEditorDialog extends Container {
       return
     }
     if (purpose === 'provider-id') {
-      if (!VIRTUAL_ID_PATTERN.test(value) || !this.isProviderIdAvailable(value)) {
+      const editedId = this.draft?.id
+      if (!VIRTUAL_ID_PATTERN.test(value)
+        || (value !== editedId && !this.isProviderIdAvailable(value))) {
         this.pageError = 'Provider id is invalid or already registered.'
         this.inputInitial = value
         this.enterPage()
+        return
+      }
+      if (this.draft !== undefined) {
+        this.draft.id = value
+        this.goTo({ kind: 'menu' })
         return
       }
       this.createProviderId = value

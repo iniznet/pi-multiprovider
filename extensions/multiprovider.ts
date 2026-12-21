@@ -1904,7 +1904,12 @@ export default async function multiprovider(pi: ExtensionAPI): Promise<void> {
         ctx.ui.notify(`Removed virtual provider "${outcome.id}".`, 'info')
         return
       }
-      await store.saveVirtualProvider(outcome.draft)
+      const previousId = outcome.previousId
+      const renamedFrom = previousId !== undefined && previousId !== outcome.draft.id
+        ? previousId
+        : undefined
+      if (renamedFrom === undefined) await store.saveVirtualProvider(outcome.draft)
+      else await store.renameVirtualProvider(renamedFrom, outcome.draft)
       if (outcome.billing !== undefined) {
         for (const [providerId, policy] of Object.entries(outcome.billing)) {
           await store.setProviderBilling(providerId, policy)
@@ -1919,7 +1924,27 @@ export default async function multiprovider(pi: ExtensionAPI): Promise<void> {
           else providerLimits.set(providerId, limit)
         }
       }
+      if (renamedFrom !== undefined) {
+        const oldPrefix = renamedFrom + VIRTUAL_ID_SEPARATOR
+        for (const key of [...attachmentCache.keys()]) {
+          if (key.startsWith(oldPrefix)) attachmentCache.delete(key)
+        }
+        for (const key of [...attachmentWrites.keys()]) {
+          if (key.startsWith(oldPrefix)) attachmentWrites.delete(key)
+        }
+      }
       await reconcile(ctx)
+      if (renamedFrom !== undefined) {
+        await refreshAttachmentCache(outcome.draft.models.map(model =>
+          virtualSchedulerId(outcome.draft.id, model.id)))
+        ctx.ui.notify(
+          `Renamed virtual provider "${renamedFrom}" to "${outcome.draft.id}".`
+            + ` Select "${outcome.draft.models[0]!.id}" on provider "${outcome.draft.id}" in /model;`
+            + ` a selection or saved session pin under "${renamedFrom}" falls back to automatic backend selection.`,
+          'warning',
+        )
+        return
+      }
       const verb = stored.some(candidate => candidate.id === outcome.draft.id) ? 'Saved' : 'Created'
       ctx.ui.notify(`${verb} virtual provider "${outcome.draft.id}". Select "${outcome.draft.models[0]!.id}" on provider "${outcome.draft.id}" in /model.`, 'info')
     },

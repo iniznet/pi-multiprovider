@@ -729,4 +729,44 @@ describe('MultiAuthStore virtual providers', () => {
     }))
     await expect(new MultiAuthStore(path).listVirtualProviders()).rejects.toThrow('malformed models')
   })
+
+  it('renames a virtual provider atomically and migrates session attachments', async () => {
+    const { directory, store } = await storeFixture()
+    await store.saveVirtualProvider(virtualConfig)
+    await store.saveVirtualProvider({ ...virtualConfig, id: 'other', label: 'Other' })
+    await store.recordSessionAttachment('pooled::ultra', 'session-1',
+      { accountId: 'acct-old', label: 'Old', explicit: true })
+    await store.recordSessionAttachment('pooled::ultra', 'session-clash',
+      { accountId: 'acct-old', label: 'Old', explicit: false })
+    await store.recordSessionAttachment('renamed::ultra', 'session-clash',
+      { accountId: 'acct-new', label: 'New', explicit: true })
+    await store.recordSessionAttachment('other::ultra', 'session-2',
+      { accountId: 'acct-other', explicit: false })
+    await store.renameVirtualProvider('pooled', { ...virtualConfig, id: 'renamed', label: 'Renamed' })
+    const reread = new MultiAuthStore(join(directory, 'multiprovider-auth.json'))
+    expect(await reread.getVirtualProvider('pooled')).toBeUndefined()
+    expect((await reread.getVirtualProvider('renamed'))?.label).toBe('Renamed')
+    const attachments = await reread.listSessionAttachments()
+    expect(attachments.some(entry => entry.poolId === 'pooled::ultra')).toBe(false)
+    expect(attachments.find(entry => entry.poolId === 'renamed::ultra' && entry.key === 'session-1'))
+      .toMatchObject({ accountId: 'acct-old' })
+    expect(attachments.find(entry => entry.poolId === 'renamed::ultra' && entry.key === 'session-clash'))
+      .toMatchObject({ accountId: 'acct-new' })
+    expect(attachments.find(entry => entry.poolId === 'other::ultra' && entry.key === 'session-2'))
+      .toMatchObject({ accountId: 'acct-other' })
+  })
+
+  it('rejects renaming onto an existing or missing virtual provider without data loss', async () => {
+    const { directory, store } = await storeFixture()
+    await store.saveVirtualProvider(virtualConfig)
+    await store.saveVirtualProvider({ ...virtualConfig, id: 'other', label: 'Other' })
+    await expect(store.renameVirtualProvider('pooled', { ...virtualConfig, id: 'other' }))
+      .rejects.toThrow('already exists')
+    await expect(store.renameVirtualProvider('missing', { ...virtualConfig, id: 'renamed' }))
+      .rejects.toThrow('unknown virtual provider')
+    const reread = new MultiAuthStore(join(directory, 'multiprovider-auth.json'))
+    expect((await reread.getVirtualProvider('pooled'))?.label).toBe('Pooled')
+    expect((await reread.getVirtualProvider('other'))?.label).toBe('Other')
+    expect(await reread.getVirtualProvider('renamed')).toBeUndefined()
+  })
 })
