@@ -237,6 +237,12 @@ export function createManagedIntegration<TApi extends Api>(
     id: provider.id,
     label: provider.name,
     accounts,
+    selectionBias: 'none',
+    // /multilogin pools rotate new sessions across every healthy account.
+    // Plain round-robin's default first-account bias would pin every new
+    // session to pool order's first account until it cools down or is
+    // excluded, so a backup account would only serve during failover.
+    // Explicit main-first ordering is the priority strategy's job.
     auth: mergeProviderAuth(provider as Provider<Api>, () => store.hasAccounts(provider.id)),
     managementHint: 'Use /multilogin to manage the pool and /multilogout to remove accounts quickly.',
     excludeAccountIds(request: AccountRequestContext<TApi>) {

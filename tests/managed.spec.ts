@@ -167,30 +167,103 @@ describe('managed account integration', () => {
     if (poolOnly === undefined) throw new Error('pool-only test model missing')
     await poolOnlyModels.completeSimple(poolOnly, { messages: [] })
 
-    // First-account bias serves the upstream (Pi default) credential first;
-    // the pool-only request excludes it and spills to the stored account.
-    expect(attempts).toEqual([
-      {
-        apiKey: 'upstream-key',
-        baseUrl: 'https://upstream.invalid',
-        authorization: 'Bearer upstream-key',
-        upstreamHeader: 'upstream',
-        upstreamEnv: 'upstream',
+    // Managed pools rotate across every healthy account: the two unpinned
+    // requests use both the upstream (Pi default) and the stored credential,
+    // in whichever order the rotation's random start picked. The pool-only
+    // request excludes upstream and lands on the stored account. Each attempt
+    // carries only its own credential's headers and env.
+    const upstreamAttempt = {
+      apiKey: 'upstream-key',
+      baseUrl: 'https://upstream.invalid',
+      authorization: 'Bearer upstream-key',
+      upstreamHeader: 'upstream',
+      upstreamEnv: 'upstream',
+    }
+    const storedAttempt = {
+      apiKey: 'extra-key',
+      baseUrl: 'https://base.invalid',
+      extraHeader: 'extra',
+      extraEnv: 'extra',
+    }
+    expect(attempts).toHaveLength(3)
+    expect(attempts.slice(0, 2)).toEqual(
+      expect.arrayContaining([upstreamAttempt, storedAttempt]),
+    )
+    expect(attempts[2]).toEqual(storedAttempt)
+  })
+
+  it('rotates new sessions across accounts with the managed pool default bias', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'pi-multiprovider-managed-'))
+    temporaryDirectories.push(directory)
+    const store = new MultiAuthStore(join(directory, 'multiprovider-auth.json'))
+    await store.addAccount(model.provider, {
+      label: 'Extra',
+      credential: { type: 'api_key', key: 'extra-key' },
+    })
+    await store.updatePool(model.provider, {
+      policy: 'round-robin',
+      affinity: true,
+      includeUpstream: true,
+    })
+    const provider = createProvider<'test-api'>({
+      id: model.provider,
+      name: 'Same Provider',
+      auth: {
+        apiKey: {
+          name: 'Same Provider API key',
+          async resolve() {
+            return undefined
+          },
+        },
       },
-      {
-        apiKey: 'upstream-key',
-        baseUrl: 'https://upstream.invalid',
-        authorization: 'Bearer upstream-key',
-        upstreamHeader: 'upstream',
-        upstreamEnv: 'upstream',
+      models: [model],
+      api: {
+        stream() {
+          throw new Error('not used')
+        },
+        streamSimple() {
+          throw new Error('not used')
+        },
       },
-      {
-        apiKey: 'extra-key',
-        baseUrl: 'https://base.invalid',
-        extraHeader: 'extra',
-        extraEnv: 'extra',
-      },
+    })
+
+    const integration = createManagedIntegration(provider, store)
+    const service = new MultiProviderService({
+      randomInt: () => 0,
+      randomId: (() => {
+        let id = 0
+        return () => `lease-${++id}`
+      })(),
+    })
+    service.registerProvider(integration)
+    await service.updatePool(model.provider, {
+      policy: 'round-robin',
+      affinity: true,
+    })
+
+    const snapshot = await service.snapshot()
+    expect(snapshot.providers[0]?.firstAccountBias).toBe(false)
+
+    // Fresh sessions (new affinity keys) rotate: the first pick starts at
+    // offset 0 (pi:default), then the stored account, then back again.
+    const picks: string[] = []
+    for (let index = 0; index < 6; index += 1) {
+      const lease = await service.acquire({
+        providerId: model.provider,
+        affinityKey: `fresh-session-${index}`,
+      })
+      picks.push(lease.accountId)
+      lease.release({ status: 'success' })
+    }
+    expect(picks).toEqual([
+      PI_UPSTREAM_ACCOUNT_ID,
+      picks[1]!,
+      PI_UPSTREAM_ACCOUNT_ID,
+      picks[1]!,
+      PI_UPSTREAM_ACCOUNT_ID,
+      picks[1]!,
     ])
+    expect(picks[1]).not.toBe(PI_UPSTREAM_ACCOUNT_ID)
   })
 
   it('applies stored upstream preferences to the Pi default account listing', async () => {
