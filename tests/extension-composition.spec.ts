@@ -79,7 +79,15 @@ const base = {
   streamSimple: stream,
 } as unknown as Provider<'probe-api'>
 
-await new MultiAuthStore().addAccount('example', { label: 'Work', credential: { type: 'api_key', key: 'k-work' } })
+// Priority keeps the upstream (Pi default) credential first for every session.
+// /multilogin pools rotate new sessions (selectionBias 'none'), so the
+// default round-robin pick would land on either credential and make these
+// assertions depend on a random offset.
+await new MultiAuthStore().addAccount('example', {
+  label: 'Work',
+  credential: { type: 'api_key', key: 'k-work' },
+  pool: { policy: 'priority' },
+})
 
 // Mirrors Pi's model runtime when models.json (or another extension) overlays
 // the provider: registerProvider stores the native provider, and getProvider
